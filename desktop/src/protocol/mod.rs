@@ -6,8 +6,11 @@
 mod packet;
 mod error;
 
-pub use packet::{decode, encode, Packet, PacketType, HEADER_SIZE, MAGIC, PROTOCOL_VERSION};
+pub use packet::{decode, encode, AuthPayload, HelloPayload, Packet, PacketType, HEADER_SIZE};
+#[allow(unused_imports)]
 pub use error::ProtocolError;
+
+
 
 #[cfg(test)]
 mod tests;

@@ -85,11 +85,12 @@ data class Packet(
 /** Magic bytes identifying a SnapPaste packet: ASCII "SNPP". */
 val MAGIC: ByteArray = byteArrayOf(0x53, 0x4E, 0x50, 0x50)
 
-/** Current protocol version. */
-const val PROTOCOL_VERSION: Int = 1
+/** Current protocol version (v2 with multi-device support). */
+const val PROTOCOL_VERSION: Int = 2
 
 /** Fixed header size in bytes. */
 const val HEADER_SIZE: Int = 20
+
 
 /**
  * Maximum payload size we will accept (16 MiB).

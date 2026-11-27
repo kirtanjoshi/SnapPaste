@@ -86,6 +86,7 @@ class TcpClient(
             try {
                 socket = Socket()
                 socket.keepAlive = true
+                socket.tcpNoDelay = true // no Nagle stall on small packets (END_IMAGE)
                 socket.soTimeout = 10000 // 10 seconds timeout
                 socket.connect(InetSocketAddress(host, port), 3000)
                 Log.i(TAG, "TCP connected to desktop server.")
@@ -124,28 +125,47 @@ class TcpClient(
 
     private fun performHandshake(out: OutputStream): Boolean {
         return try {
-            // 1. Send HELLO
-            val hello = Packet.create(PacketType.HELLO, sequence = nextSequence.getAndIncrement())
+            val deviceId = pairingManager.getOrGenerateDeviceId()
+            val deviceName = pairingManager.getDeviceName()
+            val token = pairingManager.getOrGenerateToken()
+
+            // 1. Send HELLO with v2 JSON payload
+            val helloJson = org.json.JSONObject().apply {
+                put("device_id", deviceId)
+                put("device_name", deviceName)
+                put("version", com.snappaste.app.network.protocol.PROTOCOL_VERSION)
+            }.toString()
+
+            val hello = Packet.create(
+                PacketType.HELLO,
+                sequence = nextSequence.getAndIncrement(),
+                payload = helloJson.toByteArray(Charsets.UTF_8)
+            )
             out.write(encode(hello))
             out.flush()
 
-            // 2. Send AUTH with stored/generated pairing token
-            val token = pairingManager.getOrGenerateToken()
+            // 2. Send AUTH with v2 JSON payload
+            val authJson = org.json.JSONObject().apply {
+                put("device_id", deviceId)
+                put("token", token)
+            }.toString()
+
             val auth = Packet.create(
                 PacketType.AUTH,
                 sequence = nextSequence.getAndIncrement(),
-                payload = token.toByteArray(Charsets.UTF_8)
+                payload = authJson.toByteArray(Charsets.UTF_8)
             )
             out.write(encode(auth))
             out.flush()
 
-            Log.i(TAG, "Sent HELLO and AUTH packets. Handshake completed.")
+            Log.i(TAG, "Sent HELLO and AUTH packets for device '$deviceName' ($deviceId). Handshake completed.")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Error performing handshake", e)
             false
         }
     }
+
 
     private suspend fun runTransmissionLoop(
         socket: Socket,

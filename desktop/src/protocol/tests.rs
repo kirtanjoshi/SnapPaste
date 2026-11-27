@@ -210,11 +210,34 @@ fn reject_unsupported_version() {
     buf[4] = 99;
     let err = decode(&buf).unwrap_err();
     assert!(
-        matches!(err, ProtocolError::UnsupportedVersion { found: 99, expected: 1 }),
+        matches!(err, ProtocolError::UnsupportedVersion { found: 99, expected: PROTOCOL_VERSION }),
         "expected UnsupportedVersion, got {:?}",
         err
     );
 }
+
+#[test]
+fn hello_and_auth_json_payloads_round_trip() {
+    let hello = Packet::hello("550e8400-e29b-41d4-a716-446655440000", "Pixel 8 Pro", 1).unwrap();
+    let encoded = encode(&hello);
+    let decoded = decode(&encoded).unwrap();
+    assert_eq!(decoded.version, 2);
+    assert_eq!(decoded.packet_type, PacketType::Hello);
+    let payload: super::packet::HelloPayload = serde_json::from_slice(&decoded.payload).unwrap();
+    assert_eq!(payload.device_id, "550e8400-e29b-41d4-a716-446655440000");
+    assert_eq!(payload.device_name, "Pixel 8 Pro");
+    assert_eq!(payload.version, 2);
+
+    let auth = Packet::auth("550e8400-e29b-41d4-a716-446655440000", "tok_secret_999", 2).unwrap();
+    let encoded_auth = encode(&auth);
+    let decoded_auth = decode(&encoded_auth).unwrap();
+    assert_eq!(decoded_auth.version, 2);
+    assert_eq!(decoded_auth.packet_type, PacketType::Auth);
+    let auth_payload: super::packet::AuthPayload = serde_json::from_slice(&decoded_auth.payload).unwrap();
+    assert_eq!(auth_payload.device_id, "550e8400-e29b-41d4-a716-446655440000");
+    assert_eq!(auth_payload.token, "tok_secret_999");
+}
+
 
 #[test]
 fn reject_unknown_type() {

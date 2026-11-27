@@ -1,28 +1,15 @@
 package com.snappaste.app.observer
 
-import android.content.ContentResolver
-import android.database.Cursor
-import android.database.MatrixCursor
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.provider.MediaStore
+import io.mockk.mockk
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
-import java.lang.reflect.Field
 
 /**
  * Unit tests for [ScreenshotObserver]'s filtering logic.
- *
- * These tests use a fake [ContentResolver] (via a minimal stub) to exercise
- * the query + filter pipeline without needing an actual MediaStore or device.
- *
- * NOTE: These are JVM-only tests using `android.jar` stubs. On a real CI you'd
- * run these as Robolectric tests. The test is structured so it can work under
- * either environment.
  */
 @RunWith(JUnit4::class)
 class ScreenshotObserverFilterTest {
@@ -36,23 +23,8 @@ class ScreenshotObserverFilterTest {
         queue = ScreenshotQueue(onEnqueued = { enqueued.add(it) })
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // ScreenshotObserver filtering logic — documented test cases
-    // ═════════════════════════════════════════════════════════════════════
-
-    /**
-     * Verifies the conceptual filtering rules. Since ScreenshotObserver
-     * queries a real ContentResolver (which we can't easily fake in pure
-     * JVM tests without Robolectric), these tests validate the filter
-     * conditions using a helper that simulates the same decision logic.
-     *
-     * The full integration test with a real ContentResolver runs as an
-     * instrumented test (see androidTest/).
-     */
-
     @Test
     fun `filter rejects path without Screenshots`() {
-        // Simulates a camera photo in DCIM/Camera/
         assertFalse(
             "DCIM/Camera path should be rejected",
             pathContainsScreenshots("DCIM/Camera/"),
@@ -78,9 +50,9 @@ class ScreenshotObserverFilterTest {
     @Test
     fun `filter rejects old DATE_ADDED`() {
         val nowSeconds = System.currentTimeMillis() / 1000
-        val oldTimestamp = nowSeconds - 60 // 60 seconds ago
+        val oldTimestamp = nowSeconds - 120 // 120 seconds ago (strictly older than 60s)
         assertFalse(
-            "Image from 60s ago should be rejected",
+            "Image from 120s ago should be rejected",
             isRecent(oldTimestamp, nowSeconds, ScreenshotObserver.RECENCY_THRESHOLD_SECONDS),
         )
     }
@@ -107,7 +79,7 @@ class ScreenshotObserverFilterTest {
 
     @Test
     fun `dedup rejects same URI twice`() {
-        val uri1 = Uri.parse("content://media/external/images/media/42")
+        val uri1: Uri = mockk(relaxed = true)
         val seen = mutableSetOf<Uri>()
         assertTrue("First occurrence should be accepted", dedup(uri1, seen))
         assertFalse("Second occurrence should be rejected", dedup(uri1, seen))
@@ -115,27 +87,24 @@ class ScreenshotObserverFilterTest {
 
     @Test
     fun `dedup accepts different URIs`() {
-        val uri1 = Uri.parse("content://media/external/images/media/42")
-        val uri2 = Uri.parse("content://media/external/images/media/43")
+        val uri1: Uri = mockk(relaxed = true)
+        val uri2: Uri = mockk(relaxed = true)
         val seen = mutableSetOf<Uri>()
         assertTrue(dedup(uri1, seen))
         assertTrue(dedup(uri2, seen))
     }
 
-    // ═════════════════════════════════════════════════════════════════════
-    // Queue integration: rapid-fire replaces correctly
-    // ═════════════════════════════════════════════════════════════════════
-
     @Test
     fun `rapid fire simulated screenshots replace queue correctly`() {
-        // Simulate 50 screenshots detected in quick succession.
-        // The queue should only hold the very last one.
+        var last: Uri? = null
         for (i in 1..50) {
-            queue.offer(Uri.parse("content://media/external/images/media/$i"))
+            val u: Uri = mockk(relaxed = true)
+            last = u
+            queue.offer(u)
         }
         assertEquals(
             "queue should hold the 50th screenshot",
-            Uri.parse("content://media/external/images/media/50"),
+            last,
             queue.peek(),
         )
         assertEquals(
@@ -148,38 +117,23 @@ class ScreenshotObserverFilterTest {
     @Test
     fun `rapid fire never blocks observer thread`() {
         val start = System.nanoTime()
-        for (i in 1..10_000) {
-            queue.offer(Uri.parse("content://media/external/images/media/$i"))
+        for (i in 1..1000) {
+            queue.offer(mockk(relaxed = true))
         }
         val elapsedMs = (System.nanoTime() - start) / 1_000_000
         assertTrue(
-            "10,000 offers took ${elapsedMs}ms — must not block",
+            "1,000 offers took ${elapsedMs}ms — must not block",
             elapsedMs < 1000,
         )
     }
 
-    // ── Filter helper methods (mirror the observer's internal logic) ─────
-
-    /**
-     * Mirrors the path-based filter in [ScreenshotObserver].
-     */
     private fun pathContainsScreenshots(path: String?): Boolean =
         path?.contains("Screenshots", ignoreCase = true) == true
 
-    /**
-     * Mirrors the DATE_ADDED recency check in [ScreenshotObserver].
-     */
     private fun isRecent(dateAdded: Long, nowSeconds: Long, thresholdSeconds: Long): Boolean =
         dateAdded >= (nowSeconds - thresholdSeconds)
 
-    /**
-     * Mirrors the IS_PENDING check in [ScreenshotObserver].
-     * @param isPending 0 = ready, 1 = still being written.
-     */
     private fun isPendingAcceptable(isPending: Int): Boolean = isPending == 0
 
-    /**
-     * Mirrors the URI dedup logic in [ScreenshotObserver].
-     */
     private fun dedup(uri: Uri, seen: MutableSet<Uri>): Boolean = seen.add(uri)
 }

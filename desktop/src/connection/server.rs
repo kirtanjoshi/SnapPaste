@@ -41,8 +41,10 @@ pub fn read_packet(stream: &mut TcpStream) -> io::Result<Packet> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Decode error: {}", e)))
 }
 
-/// Writes a single `Packet` into a raw TCP stream.
+/// Writes a single `Packet` into a raw TCP stream and flushes.
 pub fn write_packet(stream: &mut TcpStream, packet: &Packet) -> io::Result<()> {
     let bytes = encode(packet);
-    stream.write_all(&bytes)
+    stream.write_all(&bytes)?;
+    stream.flush()
 }
+

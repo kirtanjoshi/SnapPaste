@@ -185,8 +185,9 @@ class PacketTest {
         buf[4] = 99
         val err = assertThrows(ProtocolError.UnsupportedVersion::class.java) { decode(buf) }
         assertEquals(99, err.found)
-        assertEquals(1, err.expected)
+        assertEquals(PROTOCOL_VERSION, err.expected)
     }
+
 
     @Test
     fun `reject unknown type`() {

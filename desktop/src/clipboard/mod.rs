@@ -23,8 +23,11 @@ const WM_USER_COPY_PNG: u32 = WM_USER + 1;
 
 /// Command messages sent to the ClipboardService thread.
 pub enum ClipboardCmd {
-    /// Copy raw PNG bytes to the clipboard.
-    CopyPng(Vec<u8>),
+    /// Copy raw PNG bytes to the clipboard with monotonic sequence counter.
+    CopyPng {
+        bytes: Vec<u8>,
+        global_seq: u64,
+    },
     /// Destroy the hidden window and terminate the thread.
     Shutdown,
 }
@@ -60,6 +63,8 @@ impl ClipboardService {
 
                 log::info!("Message-only window successfully created: {:?} (Thread ID: {})", hwnd, thread_id);
 
+                let mut last_written_seq: u64 = 0;
+
                 unsafe {
                     let mut msg = MSG::default();
                     // Process message loop: blocks efficiently until a message is posted to this thread
@@ -68,16 +73,28 @@ impl ClipboardService {
                             // Process any pending commands in the channel
                             while let Ok(cmd) = rx.try_recv() {
                                 match cmd {
-                                    ClipboardCmd::CopyPng(bytes) => {
+                                    ClipboardCmd::CopyPng { bytes, global_seq } => {
+                                        // Cross-device race guard: reject out-of-order stale images
+                                        if global_seq > 0 && global_seq < last_written_seq {
+                                            log::warn!(
+                                                "Discarding stale screenshot (global_seq={} < last_written_seq={})",
+                                                global_seq,
+                                                last_written_seq
+                                            );
+                                            continue;
+                                        }
+
                                         let start_time = std::time::Instant::now();
                                         if let Err(e) = set_png_to_clipboard(hwnd, &bytes) {
                                             log::error!("Clipboard copy failed: {}", e);
                                         } else {
+                                            last_written_seq = global_seq;
                                             let elapsed = start_time.elapsed().as_millis();
                                             log::info!(
-                                                "[Performance] Clipboard updated successfully in {} ms (Size: {} bytes).",
+                                                "[Performance] Clipboard updated successfully in {} ms (Size: {} bytes, seq: {}).",
                                                 elapsed,
-                                                bytes.len()
+                                                bytes.len(),
+                                                global_seq
                                             );
                                         }
                                     }
@@ -89,7 +106,7 @@ impl ClipboardService {
                             }
                         }
 
-                        TranslateMessage(&msg);
+                        let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                 }
@@ -104,14 +121,15 @@ impl ClipboardService {
         Ok(Self { tx, thread_id })
     }
 
-    /// Submits PNG bytes to be copied onto the clipboard.
-    pub fn copy_png(&self, bytes: Vec<u8>) {
-        if self.tx.send(ClipboardCmd::CopyPng(bytes)).is_ok() {
+    /// Submits PNG bytes with a global monotonic sequence to be copied onto the clipboard.
+    pub fn copy_png(&self, bytes: Vec<u8>, global_seq: u64) {
+        if self.tx.send(ClipboardCmd::CopyPng { bytes, global_seq }).is_ok() {
             unsafe {
                 let _ = PostThreadMessageW(self.thread_id, WM_USER_COPY_PNG, WPARAM(0), LPARAM(0));
             }
         }
     }
+
 
     /// Shutdown the service.
     pub fn shutdown(&self) {

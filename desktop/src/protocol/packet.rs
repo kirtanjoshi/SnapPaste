@@ -1,11 +1,11 @@
-//! Packet struct and encode/decode logic for the SnapPaste wire protocol.
+//! Packet struct and encode/decode logic for the SnapPaste wire protocol (Version 2).
 //!
 //! ## Header Layout (20 bytes, little-endian)
 //!
 //! | Field    | Offset | Size | Description                                  |
 //! |----------|--------|------|----------------------------------------------|
 //! | Magic    |  0     |  4   | `0x53 0x4E 0x50 0x50` ("SNPP")               |
-//! | Version  |  4     |  1   | Protocol version (currently `1`)              |
+//! | Version  |  4     |  1   | Protocol version (currently `2`)              |
 //! | Type     |  5     |  1   | [`PacketType`] discriminant                   |
 //! | Flags    |  6     |  2   | Reserved, little-endian                       |
 //! | ImageID  |  8     |  4   | Monotonically increasing per screenshot       |
@@ -14,24 +14,61 @@
 //! | Payload  | 20     |  N   | Variable-length payload                       |
 
 use crate::protocol::error::{ProtocolError, MAX_PAYLOAD_SIZE};
+use serde::{Deserialize, Serialize};
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
 /// Magic bytes identifying a SnapPaste packet: ASCII "SNPP".
 pub const MAGIC: [u8; 4] = [0x53, 0x4E, 0x50, 0x50];
 
-/// Current protocol version.
-pub const PROTOCOL_VERSION: u8 = 1;
+/// Current protocol version (v2 with multi-device device_id).
+pub const PROTOCOL_VERSION: u8 = 2;
 
 /// Fixed header size in bytes.
 pub const HEADER_SIZE: usize = 20;
 
+// ── Handshake Payloads ───────────────────────────────────────────────────────
+
+/// Payload for the `Hello` packet in Protocol Version 1 & 2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloPayload {
+    /// Persistent UUID of the Android device.
+    #[serde(default = "default_device_id")]
+    pub device_id: String,
+    /// Human-readable device model (e.g. "Pixel 8 Pro").
+    #[serde(default = "default_device_name")]
+    pub device_name: String,
+    /// Protocol version spoken by client.
+    #[serde(default = "default_protocol_version")]
+    pub version: u8,
+}
+
+fn default_device_id() -> String {
+    "android-device-1".to_string()
+}
+
+fn default_device_name() -> String {
+    "Android Device".to_string()
+}
+
+fn default_protocol_version() -> u8 {
+    1
+}
+
+/// Payload for the `Auth` packet in Protocol Version 1 & 2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthPayload {
+    /// Persistent UUID of the Android device.
+    #[serde(default = "default_device_id")]
+    pub device_id: String,
+    /// Secure pairing token.
+    #[serde(default)]
+    pub token: String,
+}
+
 // ── PacketType ───────────────────────────────────────────────────────────────
 
 /// Exhaustive enumeration of all wire protocol message types.
-///
-/// Each variant maps to a single byte on the wire. The discriminant values are
-/// chosen to leave room for future additions without breaking compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum PacketType {
@@ -41,7 +78,7 @@ pub enum PacketType {
     Auth         = 0x02,
     /// Notification that a new screenshot is available (Android → Desktop).
     NewScreenshot = 0x03,
-    /// Begin a chunked image transfer; carries metadata (dimensions, format).
+    /// Begin a chunked image transfer; carries metadata (file size, dimensions).
     StartImage   = 0x10,
     /// A single chunk of image data.
     Chunk        = 0x11,
@@ -90,9 +127,6 @@ impl PacketType {
 // ── Packet ───────────────────────────────────────────────────────────────────
 
 /// A fully parsed SnapPaste wire-protocol packet.
-///
-/// Construct via [`Packet::new`] (for sending) or [`decode`] (from raw bytes).
-/// Serialize with [`encode`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
     /// Protocol version (should be [`PROTOCOL_VERSION`]).
@@ -102,9 +136,8 @@ pub struct Packet {
     /// Reserved flags (little-endian on the wire).
     pub flags: u16,
     /// Image identifier — monotonically increasing per screenshot.
-    /// Required on `StartImage`, `Chunk`, `Cancel`, `EndImage`.
     pub image_id: u32,
-    /// Per-connection monotonic packet counter (for debugging/logging).
+    /// Per-connection monotonic packet counter.
     pub sequence: u32,
     /// Variable-length payload.
     pub payload: Vec<u8>,
@@ -128,14 +161,32 @@ impl Packet {
             payload,
         }
     }
+
+    /// Helper to create a Hello packet with JSON payload.
+    #[allow(dead_code)]
+    pub fn hello(device_id: &str, device_name: &str, sequence: u32) -> Result<Self, serde_json::Error> {
+        let payload = serde_json::to_vec(&HelloPayload {
+            device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
+            version: PROTOCOL_VERSION,
+        })?;
+        Ok(Self::new(PacketType::Hello, 0, 0, sequence, payload))
+    }
+
+    /// Helper to create an Auth packet with JSON payload.
+    #[allow(dead_code)]
+    pub fn auth(device_id: &str, token: &str, sequence: u32) -> Result<Self, serde_json::Error> {
+        let payload = serde_json::to_vec(&AuthPayload {
+            device_id: device_id.to_string(),
+            token: token.to_string(),
+        })?;
+        Ok(Self::new(PacketType::Auth, 0, 0, sequence, payload))
+    }
 }
 
 // ── Encode ───────────────────────────────────────────────────────────────────
 
 /// Serialize a [`Packet`] into a `Vec<u8>` ready for transmission.
-///
-/// The output is `HEADER_SIZE + packet.payload.len()` bytes long.
-/// All multi-byte fields are written in **little-endian** order per the spec.
 pub fn encode(packet: &Packet) -> Vec<u8> {
     let payload_len = packet.payload.len() as u32;
     let total = HEADER_SIZE + packet.payload.len();
@@ -164,16 +215,6 @@ pub fn encode(packet: &Packet) -> Vec<u8> {
 // ── Decode ───────────────────────────────────────────────────────────────────
 
 /// Deserialize a [`Packet`] from raw bytes.
-///
-/// # Errors
-///
-/// Returns [`ProtocolError`] if:
-/// - The buffer is shorter than [`HEADER_SIZE`] bytes.
-/// - The magic bytes do not match [`MAGIC`].
-/// - The version byte is not [`PROTOCOL_VERSION`].
-/// - The type byte does not correspond to a known [`PacketType`].
-/// - The declared payload length exceeds [`MAX_PAYLOAD_SIZE`].
-/// - The buffer does not contain enough bytes for the declared payload.
 pub fn decode(buf: &[u8]) -> Result<Packet, ProtocolError> {
     // ── Header length check ──────────────────────────────────────────────
     if buf.len() < HEADER_SIZE {
@@ -191,7 +232,7 @@ pub fn decode(buf: &[u8]) -> Result<Packet, ProtocolError> {
 
     // ── Version ──────────────────────────────────────────────────────────
     let version = buf[4];
-    if version != PROTOCOL_VERSION {
+    if version != 1 && version != PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion {
             found: version,
             expected: PROTOCOL_VERSION,

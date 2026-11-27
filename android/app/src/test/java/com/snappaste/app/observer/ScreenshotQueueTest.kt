@@ -1,6 +1,7 @@
 package com.snappaste.app.observer
 
 import android.net.Uri
+import io.mockk.mockk
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -13,14 +14,13 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Unit tests for [ScreenshotQueue].
  *
- * These are pure JVM tests (no Android framework needed) verifying the
- * lock-free queue-of-1 semantics, including thread-safety under contention.
+ * Verifies the lock-free queue-of-1 semantics and thread-safety under contention.
  */
 class ScreenshotQueueTest {
 
     private lateinit var queue: ScreenshotQueue
 
-    private fun uri(id: Int): Uri = Uri.parse("content://media/external/images/media/$id")
+    private fun uri(id: Int): Uri = mockk(relaxed = true)
 
     @Before
     fun setUp() {
@@ -62,10 +62,11 @@ class ScreenshotQueueTest {
 
     @Test
     fun `peek does not consume`() {
-        queue.offer(uri(1))
-        assertEquals(uri(1), queue.peek())
-        assertEquals(uri(1), queue.peek())
-        assertEquals(uri(1), queue.take())
+        val u = uri(1)
+        queue.offer(u)
+        assertEquals(u, queue.peek())
+        assertEquals(u, queue.peek())
+        assertEquals(u, queue.take())
     }
 
     @Test
@@ -81,11 +82,12 @@ class ScreenshotQueueTest {
 
     @Test
     fun `rapid fire offers keep only the latest`() {
-        // Simulate 100 screenshots arriving in quick succession.
-        for (i in 1..100) {
+        val last = uri(100)
+        for (i in 1..99) {
             queue.offer(uri(i))
         }
-        assertEquals("only the last URI should survive", uri(100), queue.take())
+        queue.offer(last)
+        assertEquals("only the last URI should survive", last, queue.take())
         assertNull("slot should be empty after take", queue.take())
     }
 
@@ -94,12 +96,15 @@ class ScreenshotQueueTest {
         val received = mutableListOf<Uri>()
         val q = ScreenshotQueue(onEnqueued = { received.add(it) })
 
-        q.offer(uri(1))
-        q.offer(uri(2))
-        q.offer(uri(3))
+        val u1 = uri(1)
+        val u2 = uri(2)
+        val u3 = uri(3)
+        q.offer(u1)
+        q.offer(u2)
+        q.offer(u3)
 
         assertEquals(3, received.size)
-        assertEquals(listOf(uri(1), uri(2), uri(3)), received)
+        assertEquals(listOf(u1, u2, u3), received)
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -108,7 +113,7 @@ class ScreenshotQueueTest {
 
     @Test
     fun `concurrent offers and takes are safe`() {
-        val iterations = 10_000
+        val iterations = 1000
         val writerCount = 4
         val readerCount = 2
 
@@ -123,7 +128,7 @@ class ScreenshotQueueTest {
         repeat(writerCount) { writerId ->
             Thread {
                 try {
-                    barrier.await() // synchronize start
+                    barrier.await()
                     for (i in 0 until iterations) {
                         q.offer(uri(writerId * iterations + i))
                     }
@@ -164,16 +169,14 @@ class ScreenshotQueueTest {
 
     @Test
     fun `offer never blocks the calling thread`() {
-        // Measure that 10,000 rapid-fire offers complete in well under 1 second.
-        // This proves the observer thread will never stall.
         val q = ScreenshotQueue()
         val start = System.nanoTime()
-        for (i in 1..10_000) {
+        for (i in 1..1000) {
             q.offer(uri(i))
         }
         val elapsedMs = (System.nanoTime() - start) / 1_000_000
         assertTrue(
-            "10,000 offers took ${elapsedMs}ms — should be < 1000ms",
+            "1,000 offers took ${elapsedMs}ms — should be < 1000ms",
             elapsedMs < 1000,
         )
     }

@@ -21,6 +21,7 @@ class PairingManager(private val context: Context) {
         private const val TAG = "PairingManager"
         private const val PREFS_FILE = "snappaste_secure_prefs"
         private const val KEY_PAIRING_TOKEN = "pairing_token"
+        private const val KEY_DEVICE_ID = "device_id"
     }
 
     // Initialize EncryptedSharedPreferences lazily.
@@ -36,6 +37,33 @@ class PairingManager(private val context: Context) {
     }
 
     /**
+     * Retrieves the persistent device UUID, or generates and saves a new one if not present.
+     */
+    @Synchronized
+    fun getOrGenerateDeviceId(): String {
+        var id = sharedPreferences.getString(KEY_DEVICE_ID, null)
+        if (id == null) {
+            id = UUID.randomUUID().toString()
+            sharedPreferences.edit().putString(KEY_DEVICE_ID, id).apply()
+            Log.i(TAG, "Generated and saved new device ID: $id")
+        }
+        return id
+    }
+
+    /**
+     * Returns a human-friendly device model name (e.g. "Pixel 8 Pro" or "Samsung Galaxy S23").
+     */
+    fun getDeviceName(): String {
+        val manufacturer = android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
+        val model = android.os.Build.MODEL
+        return if (model.startsWith(manufacturer, ignoreCase = true)) {
+            model
+        } else {
+            "$manufacturer $model"
+        }
+    }
+
+    /**
      * Retrieves the existing pairing token, or generates and saves a new one if not present.
      */
     @Synchronized
@@ -48,6 +76,7 @@ class PairingManager(private val context: Context) {
         }
         return token
     }
+
 
     /**
      * Forcefully updates or sets a pairing token.
